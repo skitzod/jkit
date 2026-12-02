@@ -1,0 +1,43 @@
+name: Account Maker
+
+on:
+  workflow_dispatch:
+    inputs:
+      num_accounts:
+        description: 'Number of accounts to create'
+        required: true
+        default: '5'
+
+jobs:
+  make-accounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium
+          
+      - name: Run Account Maker
+        env:
+          CAPMONSTER_KEY: ${{ secrets.CAPMONSTER_KEY }}
+          TEMPMAIL_KEY: ${{ secrets.TEMPMAIL_KEY }}
+          SITE_URL: ${{ secrets.SITE_URL }}
+          REFERRAL_LINK: ${{ secrets.REFERRAL_LINK }}
+          REFERRAL_CODE: ${{ secrets.REFERRAL_CODE }}
+          NUM_ACCOUNTS: ${{ github.event.inputs.num_accounts }}
+        run: python account_maker.py
+        
+      - name: Upload Results
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-accounts
+          path: accounts.txt

@@ -3,27 +3,51 @@ import requests
 import time
 import random
 import string
+import getpass
 from playwright.sync_api import sync_playwright
 
-# ================= ENVIRONMENT VARIABLES =================
+# ================= INTERACTIVE MENU =================
+print("==========================================")
+print("      Discord Account Creator Menu")
+print("==========================================")
+
+while True:
+    try:
+        num_input = input("How many accounts would you like to create? ")
+        NUM_ACCOUNTS = int(num_input)
+        if NUM_ACCOUNTS > 0:
+            break
+        else:
+            print("Please enter a positive number.")
+    except ValueError:
+        print("Invalid input. Please enter a number.")
+
+# Prompt for CapMonster Key if not in environment
 CAPMONSTER_KEY = os.getenv("CAPMONSTER_KEY", "")
-NUM_ACCOUNTS = int(os.getenv("NUM_ACCOUNTS", "1"))
+if not CAPMONSTER_KEY:
+    CAPMONSTER_KEY = getpass.getpass("Enter your CapMonster API Key (input hidden): ")
+
+print(f"\nStarting generation of {NUM_ACCOUNTS} accounts...\n")
+
+# ================= CONFIGURATION =================
 SITE_URL = "https://discord.com/register"
+
+# YOUR BROWSERLESS TOKEN (Hardcoded as requested)
+# Note: You pasted "2VjlRb…" which is incomplete. Paste the full token below.
+BROWSERLESS_TOKEN = "2VjlRb…" 
 
 # ================= TEMP MAIL API =================
 def create_temp_email():
     try:
         url = "https://www.1secmail.com/api/v1/?action=genRandomMailbox&count=1"
-        res = requests.get(url).json()
-        email = res[0]
-        return email
+        res = requests.get(url, timeout=10).json()
+        return res[0]
     except Exception as e:
         print(f"Failed to create email: {e}")
         return None
 
 # ================= CAPMONSTER (FUNCAPTCHA) =================
 def solve_funcaptcha(public_key, url):
-    """Solves Arkose Labs FunCaptcha via CapMonster Cloud (used by Discord)."""
     if not CAPMONSTER_KEY:
         print("No CapMonster Key set, skipping CAPTCHA.")
         return None
@@ -39,7 +63,7 @@ def solve_funcaptcha(public_key, url):
         }
     }
     
-    res = requests.post(create_task_url, json=payload).json()
+    res = requests.post(create_task_url, json=payload, timeout=15).json()
     if res.get("errorId") != 0:
         print(f"CapMonster Error: {res.get('errorDescription')}")
         return None
@@ -51,7 +75,7 @@ def solve_funcaptcha(public_key, url):
     for _ in range(40): # Max 120 seconds
         time.sleep(3)
         result_payload = {"clientKey": CAPMONSTER_KEY, "taskId": task_id}
-        result_res = requests.post(get_result_url, json=result_payload).json()
+        result_res = requests.post(get_result_url, json=result_payload, timeout=15).json()
         
         if result_res.get("status") == "ready":
             print("CAPTCHA Solved!")
@@ -75,40 +99,49 @@ def make_account(account_num):
         
     password = generate_password()
     username = f"user_{generate_random_string()}"
-    print(f"\n[{account_num}/{NUM_ACCOUNTS}] Creating: {email} | {username} | {password}")
+    print(f"[{account_num}/{NUM_ACCOUNTS}] Creating: {email} | {username} | {password}")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        )
-        page = context.new_page()
+        browser = None
+        context = None
+        page = None
+
+        # --- CONNECT TO BROWSERLESS ---
+        print("Connecting to Browserless Remote Browser...")
+        # Using WebSocket (CDP) for full automation, not the REST screenshot API
+        browser_wss_url = f"wss://production-sfo.browserless.io?token={BROWSERLESS_TOKEN}"
+        
+        try:
+            browser = p.chromium.connect_over_cdp(browser_wss_url)
+            if browser.contexts:
+                context = browser.contexts[0]
+            else:
+                context = browser.new_context()
+            page = context.new_page()
+        except Exception as e:
+            print(f"Failed to connect to Browserless: {e}")
+            return
 
         try:
             page.goto(SITE_URL, timeout=60000)
             page.wait_for_timeout(3000)
             
-            # Fill Email
+            # Fill Form
             page.get_by_label("Email").fill(email)
-            
-            # Fill Username (Discord requires a display name)
             page.get_by_label("Username").fill(username)
-            
-            # Fill Password
             page.get_by_label("Password").fill(password)
             
-            # Fill Date of Birth (Example: Random between 1990 and 2000)
+            # Fill Date of Birth (Random)
             page.locator('div[class*="month"] select').select_option(str(random.randint(1, 12)))
             page.locator('div[class*="day"] select').select_option(str(random.randint(1, 28)))
             page.locator('div[class*="year"] select').select_option(str(random.randint(1990, 2000)))
 
             # Solve CAPTCHA
-            # NOTE: Discord's Arkose public key changes, but this is the standard fallback for their web register
             arkose_key = "476068BF-9607-4799-B53D-966BE98E2B81" 
             token = solve_funcaptcha(arkose_key, page.url)
             
             if token:
-                # Inject the FunCaptcha token into the hidden input
+                # Inject the token
                 page.evaluate(f"""
                     document.querySelectorAll('input[name="fc-token"]').forEach(function(e) {{
                         e.value = '{token}';
@@ -120,26 +153,26 @@ def make_account(account_num):
             page.get_by_role("button", name="Continue").click()
             page.wait_for_timeout(5000)
 
-            # Check if we hit a phone verification wall or success
             if "phone" in page.url:
-                print("Account hit phone verification wall. Needs real phone number.")
+                print("Account hit phone verification wall.")
             else:
                 print("Account submitted successfully.")
 
         except Exception as e:
             print(f"Error during browser automation: {e}")
-
         finally:
-            browser.close()
+            # Clean up the remote session
+            if page:
+                page.close()
+            if context:
+                context.close()
             
     # Save to file
     with open("accounts.txt", "a") as f:
         f.write(f"{account_num}. {email}:{password} | User: {username}\n")
 
-# ================= MAIN =================
+# ================= MAIN EXECUTION =================
 if __name__ == "__main__":
-    print(f"Starting generation of {NUM_ACCOUNTS} accounts...")
-    
     with open("accounts.txt", "w") as f:
         f.write("=== GENERATED ACCOUNTS ===\n\n")
         
@@ -147,4 +180,4 @@ if __name__ == "__main__":
         make_account(i)
         time.sleep(3) # Cooldown between accounts
         
-    print("\nFinished! Check the Actions tab artifacts for accounts.txt")
+    print("\nFinished! Check accounts.txt for the results.")
